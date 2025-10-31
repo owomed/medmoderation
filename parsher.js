@@ -118,9 +118,9 @@ client.once('clientReady', async () => {
 
 function setStatus() {
     const statuses = [
-        { name: 'OwO ❤ MED ile ilgileniyor', type: ActivityType.Custom, state: 'OwO ❤ MED ile ilgileniyor' },
-        { name: 'OwO 💗 MED ile ilgileniyor', type: ActivityType.Custom, state: 'OwO 💗 MED ile ilgileniyor' },
-        { name: 'OwO 💖 MED ile ilgileniyor', type: ActivityType.Custom, state: 'OwO 💖 MED ile ilgileniyor' }
+        { name: 'OwO ❤ MED ile ilgileniyor', type: ActivityType.Custom, state: 'OwO MED :( ' },
+       // { name: 'OwO 💗 MED ile ilgileniyor', type: ActivityType.Custom, state: 'OwO 💗 MED ile ilgileniyor' },
+        { name: 'OwO 💖 MED ile ilgileniyor', type: ActivityType.Custom, state: 'Bir süre...' }
     ];
     let statusIndex = 0;
 
