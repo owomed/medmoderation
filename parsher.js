@@ -1,6 +1,6 @@
 const { Client, Collection, GatewayIntentBits, Partials, ActivityType } = require('discord.js');
 const fs = require('fs');
-const mongoose = require('mongoose'); // ⭐️ Eklendi: MongoDB için Mongoose
+const mongoose = require('mongoose'); // MongoDB için Mongoose
 const { prefix } = require('./Settings/config.json');
 require('dotenv').config();
 require('./stayInVoice.js');
@@ -33,10 +33,16 @@ for (const file of commandFiles) {
 }
 
 // -------------------------------------------------------------
-// ⭐️ MONGODB BAĞLANTISI VE MODEL TANIMLARI
+// MONGODB BAĞLANTISI VE MODEL TANIMLARI (SADECE MEDMOD)
 // -------------------------------------------------------------
+const mongoUri = process.env.MONGO_URI;
+const dbModName = process.env.MONGO_DB_MOD || 'medmod';
 
-// Askida Modeli: Mevcut siciller_ve_askidakiler koleksiyonunu kullanır
+const modConn = mongoose.createConnection(mongoUri, { dbName: dbModName });
+modConn.on('connected', () => console.log(`✅ MongoDB (${dbModName}) bağlantısı kuruldu.`));
+modConn.on('error', (err) => console.error(`❌ MongoDB (${dbModName}) bağlantı hatası:`, err));
+
+// Askida Modeli -> medmod.siciller_ve_askidakiler
 const AskidaSchema = new mongoose.Schema({
     memberId: {
         type: String,
@@ -44,54 +50,40 @@ const AskidaSchema = new mongoose.Schema({
         unique: true,
     },
     roles: {
-        type: mongoose.Schema.Types.Mixed, // JSONB/Array karşılığı
+        type: mongoose.Schema.Types.Mixed,
         required: true,
     },
 }, {
     timestamps: false,
-    collection: 'siciller_ve_askidakiler' // FOTOĞRAFTAKİ KOLEKSİYON
+    collection: 'siciller_ve_askidakiler'
 });
 
-const Askida = mongoose.model('Askida', AskidaSchema);
-
-// Sicil Modeli: Yeni siciller koleksiyonunu kullanır
+// Sicil Modeli -> medmod.siciller
 const SicilSchema = new mongoose.Schema({
-    memberId: { 
-        type: String, 
-        required: true, 
-        unique: true 
+    memberId: {
+        type: String,
+        required: true,
+        unique: true
     },
-    sicil: { 
+    sicil: {
         type: [
             {
                 Yetkili: String,
                 Tip: String,
                 Sebep: String,
-                Zaman: Number 
+                Zaman: Number
             }
-        ], 
-        default: [] 
+        ],
+        default: []
     },
 }, {
     timestamps: false,
-    collection: 'siciller' // YENİ KOLEKSİYON İSMİ
+    collection: 'siciller'
 });
 
-const Sicil = mongoose.model('Sicil', SicilSchema);
-
-
-// MongoDB'ye bağlanın
-mongoose.connect(process.env.MONGO_URI, {
-    useNewUrlParser: true,
-    useUnifiedTopology: true,
-})
-    .then(() => console.log('✅ MongoDB veritabanına (medkayit) başarıyla bağlandı.'))
-    .catch(err => console.error('❌ MongoDB veritabanına bağlanırken hata oluştu:', err));
-
-// Mongoose modellerini client objesine ekliyoruz.
-client.Askida = Askida;
-client.Sicil = Sicil;
-
+// Modelleri medmod bağlantısına bağla
+client.Askida = modConn.model('Askida', AskidaSchema);
+client.Sicil = modConn.model('Sicil', SicilSchema);
 // -------------------------------------------------------------
 
 // Bot hazır olduğunda çalışacak kod
