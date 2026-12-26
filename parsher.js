@@ -55,7 +55,7 @@ const AskidaSchema = new mongoose.Schema({
     },
 }, {
     timestamps: false,
-    collection: 'siciller_ve_askidakiler'
+    collection: 'askidakiler'
 });
 
 // Sicil Modeli -> medmod.siciller
