@@ -54,7 +54,7 @@ module.exports = {
             guild = interactionOrMessage.guild;
         }
 
-        const yetkiliRolleri = id.Roles.roleyetkiliid; // Ayarlar dosyasındaki rol ID'sini buraya ekle
+        const yetkiliRolleri = id.Roles.manageRoles; // Ayarlar dosyasındaki rol ID'sini buraya ekle
         const requesterMember = await guild.members.fetch(author.id);
 
         // Yetki Kontrolü (Sadece Rol ve Sahip)
