@@ -1,4 +1,4 @@
-const { SlashCommandBuilder } = require('discord.js');
+const { SlashCommandBuilder, MessageFlags } = require('discord.js');
 // const db = require("quick.db"); // quick.db kaldırıldı
 const id = require('../Settings/idler.json');
 const ayar = require('../Settings/config.json');
@@ -16,68 +16,77 @@ module.exports = {
     // Prefix command info
     name: 'sicil-temizle',
     aliases: ['siciltemizle'],
-    
-    async execute(interactionOrMessage, args) {
-        let isSlash = interactionOrMessage.isCommand?.();
-        let user, author;
-        const client = interactionOrMessage.client; // Client objesini al
+
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
+        const guild = interactionOrMessage.guild;
+        const client = interactionOrMessage.client;
+
+        let targetUser, member, author;
 
         if (isSlash) {
             author = interactionOrMessage.user;
-            user = interactionOrMessage.options.getMember('kullanıcı');
+            targetUser = interactionOrMessage.options.getUser('kullanıcı', true);
+            member = interactionOrMessage.options.getMember('kullanıcı')
+                || (guild ? await guild.members.fetch(targetUser.id).catch(() => null) : null);
         } else {
             author = interactionOrMessage.author;
-            // Prefix komutlarında args[0] yerine args kullanın
-            user = interactionOrMessage.mentions.members.first() || interactionOrMessage.guild.members.cache.get(args[0]);
-        }
-        
-        // Permission check (only the bot owner can use this command)
-        if (author.id !== ayar.sahip) {
-            const replyMessage = '`Bu komudu kullanmak için gerekli izinlere sahip değilsin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+            const rawId = args[0]?.replace(/[<@!>]/g, '');
+            member = interactionOrMessage.mentions.members.first()
+                || (guild && rawId && /^\d{17,20}$/.test(rawId)
+                    ? await guild.members.fetch(rawId).catch(() => null)
+                    : null);
+            targetUser = member?.user
+                || interactionOrMessage.mentions.users.first()
+                || (rawId && /^\d{17,20}$/.test(rawId)
+                    ? await client.users.fetch(rawId).catch(() => null)
+                    : null);
         }
 
-        // User check
-        if (!user) {
-            const replyMessage = '`Sicil temizleyebilmek için bir üye belirtmelisin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+        const sendError = async (content, msTime = 3000) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.followUp(payload)
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), msTime);
+            return msg;
+        };
+
+        // Yetki kontrolü (sadece bot sahibi)
+        if (author.id !== ayar.sahip) {
+            return sendError('`Bu komudu kullanmak için gerekli izinlere sahip değilsin!`');
+        }
+
+        // Kullanıcı kontrolü
+        if (!targetUser) {
+            return sendError('`Sicil temizleyebilmek için bir üye belirtmelisin!`');
         }
 
         try {
             // ⭐️ MONGODB SİCİL TEMİZLEME İŞLEMLERİ
-            
-            // 1. Ana Sicil Kaydını Sil (medkayit.siciller koleksiyonu)
-            // Bu, 'üye.ID.sicil', 'üye.ID.uyarılar', 'üye.ID.ssicil' gibi tüm sicil kayıtlarının karşılığıdır.
-            const sicilResult = await client.Sicil.deleteOne({ memberId: user.id });
+            const sicilResult = client.Sicil
+                ? await client.Sicil.deleteOne({ memberId: targetUser.id })
+                : { deletedCount: 0 };
 
-            // 2. Askıdaki Rol Kaydını Sil (Mute/Jail Rollback verileri - medkayit.siciller_ve_askidakiler koleksiyonu)
-            // Eğer kullanıcı şu anda jail'de veya askıdaysa, bu kaydı da silmeliyiz ki sicil silinince rolleri geri verme denemesi yapmasın.
-            const askidaResult = await client.Askida.deleteOne({ memberId: user.id });
+            const askidaResult = client.Askida
+                ? await client.Askida.deleteOne({ memberId: targetUser.id })
+                : { deletedCount: 0 };
 
-            // Kontrol amaçlı:
+            const tag = targetUser.tag || targetUser.username || targetUser.id;
+
             if (sicilResult.deletedCount === 0 && askidaResult.deletedCount === 0) {
-                 const notFoundMessage = `\`${user.user.tag}\` kullanıcısının sicili veya askıda kaydı bulunamadı.`;
-                 return isSlash
-                    ? await interactionOrMessage.reply({ content: notFoundMessage })
-                    : await interactionOrMessage.reply(notFoundMessage);
+                const notFoundMessage = `\`${tag}\` kullanıcısının sicili veya askıda kaydı bulunamadı.`;
+                return interactionOrMessage.reply({ content: notFoundMessage });
             }
 
-            const successMessage = `\`${user.user.tag}\` kullanıcısının sicili ve askıdaki rolleri başarıyla temizlendi!`;
-
-            isSlash
-                ? await interactionOrMessage.reply({ content: successMessage })
-                : await interactionOrMessage.reply(successMessage);
-
+            const successMessage = `\`${tag}\` kullanıcısının sicili ve askıdaki rolleri başarıyla temizlendi!`;
+            return interactionOrMessage.reply({ content: successMessage });
         } catch (error) {
             console.error('Sicil temizleme işlemi sırasında bir hata oluştu:', error);
-            const errorMessage = '`Sicil temizleme işlemi sırasında bir hata oluştu.`';
-            isSlash 
-                ? interactionOrMessage.reply({ content: errorMessage, ephemeral: true })
-                : interactionOrMessage.reply(errorMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Sicil temizleme işlemi sırasında bir hata oluştu.`');
         }
     }
 };
