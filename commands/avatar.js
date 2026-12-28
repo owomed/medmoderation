@@ -11,37 +11,31 @@ module.exports = {
                 .setRequired(false)),
 
     // Hem slash hem de prefix için çalışacak ana fonksiyon
-    async execute(interactionOrMessage) {
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
+        const client = interactionOrMessage.client;
         let user;
 
-        // Prefix ve Slash komut ayrımı
-        if (interactionOrMessage.isCommand?.()) {
-            // Slash komutu için kullanıcıyı al
+        if (isSlash) {
             user = interactionOrMessage.options.getUser('kullanıcı') || interactionOrMessage.user;
         } else {
-            // Prefix komutu için kullanıcıyı al
-            // `args` parametresi artık yok, bu yüzden doğrudan mesaj içeriğinden alıyoruz.
-            const args = interactionOrMessage.content.slice(1).trim().split(/ +/);
-            const target = args[1]; // "!avatar @kullanıcı" gibi bir kullanım için
-            
-            user = interactionOrMessage.mentions.users.first() || 
-                   interactionOrMessage.client.users.cache.get(target) || 
-                   (target ? interactionOrMessage.client.users.cache.find(u => u.username.toLowerCase().includes(target.toLowerCase())) : null) || 
-                   interactionOrMessage.author;
+            const rawTarget = args[0]?.replace(/[<@!>]/g, '');
+
+            user = interactionOrMessage.mentions.users.first()
+                || (rawTarget ? client.users.cache.get(rawTarget) : null)
+                || (rawTarget ? client.users.cache.find(u => u.username.toLowerCase().includes(rawTarget.toLowerCase())) : null)
+                || (rawTarget && /^\d{17,20}$/.test(rawTarget) ? await client.users.fetch(rawTarget).catch(() => null) : null)
+                || interactionOrMessage.author;
         }
 
-        // Discord.js v14'te `MessageEmbed` yerine `EmbedBuilder` kullanıyoruz.
+        const avatarURL = user.displayAvatarURL({ extension: 'png', size: 1024 });
+
         const avatarEmbed = new EmbedBuilder()
             .setColor('#ffac00')
             .setAuthor({ name: `${user.tag} adlı kullanıcının profil fotoğrafı!` })
-            .setImage(user.displayAvatarURL({ dynamic: true, format: 'png', size: 1024 }));
+            .setImage(avatarURL);
 
-        // Yanıt verme şekli
-        if (interactionOrMessage.isCommand?.()) {
-            await interactionOrMessage.reply({ embeds: [avatarEmbed] });
-        } else {
-            await interactionOrMessage.reply({ embeds: [avatarEmbed] });
-        }
+        await interactionOrMessage.reply({ embeds: [avatarEmbed] });
     },
 
     // Prefix komutu bilgisi
