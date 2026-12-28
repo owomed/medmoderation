@@ -1,6 +1,14 @@
-const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField, GuildMember } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField, MessageFlags } = require('discord.js');
 const id = require('../Settings/idler.json');
 const ayar = require('../Settings/config.json');
+
+const MUTE_SURELERI = {
+    '10m': 10 * 60 * 1000,
+    '15m': 15 * 60 * 1000,
+    '20m': 20 * 60 * 1000,
+    '30m': 30 * 60 * 1000,
+    '1h': 60 * 60 * 1000
+};
 
 module.exports = {
     // Slash komutu verisi
@@ -31,165 +39,170 @@ module.exports = {
     name: 'mute',
     aliases: [],
 
-    async execute(interactionOrMessage) {
-        let member, duration, reason, author, channel, guild, isSlash;
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
         const client = interactionOrMessage.client;
-        
-        // Yetki ID'lerini al
-        const muteyetkiliRolleri = id.Mute.muteyetkilirolid;
-        const muteRolID = id.Mute.muterolid;
+        const guild = interactionOrMessage.guild;
+        if (!guild) return;
+
+        // Yetki ID'lerini al (idler.json yapısına dokunmadan)
+        const rawMuteRoles = id.Mute?.muteyetkilirolid;
+        const muteyetkiliRolleri = Array.isArray(rawMuteRoles)
+            ? rawMuteRoles
+            : (rawMuteRoles ? [rawMuteRoles] : []);
+        const muteRolID = id.Mute?.muterolid;
         const botSahipID = ayar.sahip;
 
-        // ... (Komut değişkenlerini atama kısmı aynı kaldı) ...
-        if (interactionOrMessage.isCommand?.()) {
-            isSlash = true;
+        let member, duration, reason, author, channel;
+
+        if (isSlash) {
             author = interactionOrMessage.user;
             channel = interactionOrMessage.channel;
-            guild = interactionOrMessage.guild;
-            member = interactionOrMessage.options.getMember('kullanıcı');
-            duration = interactionOrMessage.options.getString('süre');
-            reason = interactionOrMessage.options.getString('sebep') || 'Sebep belirtilmemiş';
+            const targetUser = interactionOrMessage.options.getUser('kullanıcı', true);
+            member = interactionOrMessage.options.getMember('kullanıcı')
+                || await guild.members.fetch(targetUser.id).catch(() => null);
+            duration = interactionOrMessage.options.getString('süre', true);
+            reason = interactionOrMessage.options.getString('sebep')?.trim() || 'Sebep belirtilmemiş';
         } else {
-            isSlash = false;
             author = interactionOrMessage.author;
             channel = interactionOrMessage.channel;
-            guild = interactionOrMessage.guild;
-            const args = interactionOrMessage.content.slice(1).trim().split(/ +/);
-            member = interactionOrMessage.mentions.members.first() || interactionOrMessage.guild.members.cache.get(args[1]);
-            duration = args[2];
-            reason = args.slice(3).join(' ') || 'Sebep belirtilmemiş';
+            const rawTarget = args[0]?.replace(/[<@!>]/g, '');
+            member = interactionOrMessage.mentions.members.first()
+                || (rawTarget && /^\d{17,20}$/.test(rawTarget)
+                    ? await guild.members.fetch(rawTarget).catch(() => null)
+                    : null);
+            duration = args[1]?.toLowerCase();
+            reason = args.slice(2).join(' ').trim() || 'Sebep belirtilmemiş';
         }
-        
-        const requesterMember = await guild.members.fetch(author.id);
 
-        // ... (Yetki ve Kontroller Aynı Kaldı) ...
+        const sendError = async (content, msTime = 3000) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.followUp(payload)
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), msTime);
+            return msg;
+        };
+
+        const requesterMember = interactionOrMessage.member || await guild.members.fetch(author.id).catch(() => null);
+        const botMember = guild.members.me || await guild.members.fetch(client.user.id);
+
         const isAuthorized =
-            requesterMember.roles.cache.some(role => muteyetkiliRolleri.includes(role.id)) ||
+            Boolean(requesterMember?.roles.cache.some(role => muteyetkiliRolleri.includes(role.id))) ||
             author.id === botSahipID;
 
         if (!isAuthorized) {
-            const replyMessage = '`Bu komudu kullanmak için gerekli yetkili role sahip değilsin!`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Bu komudu kullanmak için gerekli yetkili role sahip değilsin!`');
+        }
+
+        if (!botMember?.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+            return sendError('`Botun rolleri yönetme yetkisi yok!`');
         }
 
         if (!member || !duration) {
-            const replyMessage = '`Mute atabilmek için üye ve süre belirtmelisin!`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Mute atabilmek için üye ve süre belirtmelisin!`');
         }
-        
+
+        if (!muteRolID) {
+            return sendError('`Mute rol ID ayarı bulunamadı.`');
+        }
+
         if (member.roles.cache.has(muteRolID)) {
-            const replyMessage = '`Etiketlenen üye zaten muteli!`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Etiketlenen üye zaten muteli!`');
         }
 
-        if (requesterMember.roles.highest.position <= member.roles.highest.position) {
-            const replyMessage = '`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+        if (requesterMember && member.id !== guild.ownerId && requesterMember.roles.highest.position <= member.roles.highest.position) {
+            return sendError('`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`');
         }
 
-        let muteSüreleri = {
-            '10m': 10 * 60 * 1000,
-            '15m': 15 * 60 * 1000,
-            '20m': 20 * 60 * 1000,
-            '30m': 30 * 60 * 1000,
-            '1h': 60 * 60 * 1000
+        if (!member.manageable) {
+            return sendError('`Bu kullanıcıya mute rolü veremiyorum (rol hiyerarşisi).`');
+        }
+
+        if (!MUTE_SURELERI[duration]) {
+            return sendError('`Geçerli bir süre belirtmelisin! (10m, 15m, 20m, 30m, 1h)`');
+        }
+
+        const sicilData = {
+            Yetkili: author.id,
+            Tip: 'MUTE',
+            Sebep: reason,
+            Süre: duration,
+            Zaman: Date.now()
         };
 
-        if (!muteSüreleri[duration]) {
-            const replyMessage = '`Geçerli bir süre belirtmelisin! (10m, 15m, 20m, 30m, 1h)`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-
-        // ⭐️ SADECE SİCİL KAYDI (MONGODB)
-        const sicilData = { 
-            Yetkili: author.id, 
-            Tip: "MUTE", 
-            Sebep: reason, 
-            Süre: duration, 
-            Zaman: Date.now() 
-        };
-        
         try {
-            // Sadece sicil kaydını ekle (medkayit.siciller)
-            await client.Sicil.findOneAndUpdate(
-                { memberId: member.id },
-                { $push: { sicil: sicilData } },
-                { upsert: true, new: true }
-            );
+            if (client.Sicil) {
+                await client.Sicil.findOneAndUpdate(
+                    { memberId: member.id },
+                    { $push: { sicil: sicilData } },
+                    { upsert: true, new: true }
+                );
+            }
 
-            // Mute rolünü ver
-            await member.roles.add(muteRolID); 
-            
+            await member.roles.add(muteRolID);
+
             const embed = new EmbedBuilder()
                 .setColor('#1E1F22')
                 .setTitle('Kullanıcı Susturuldu')
                 .setDescription(`${member} kişisi \`${duration}\` süresince susturuldu.`)
-                // ... (Embed alanları aynı kaldı) ...
                 .addFields(
                     { name: 'Sebep', value: reason },
                     { name: 'Komutu Kullanan', value: `<@${author.id}>`, inline: true },
                     { name: 'Kanal', value: `${channel}`, inline: true },
                     { name: 'Komut', value: `-mute ${member.id} ${duration}`, inline: true }
                 )
-                .setAuthor({ name: author.tag, iconURL: author.displayAvatarURL({ dynamic: true }) })
+                .setAuthor({ name: author.tag, iconURL: author.displayAvatarURL({ extension: 'png' }) })
                 .setTimestamp();
 
             const successMessage = `\`${member.user.tag}\` başarıyla susturuldu!`;
             if (isSlash) {
                 await interactionOrMessage.reply({ content: successMessage, embeds: [embed] });
             } else {
-                await interactionOrMessage.reply(successMessage).then(() => channel.send({ embeds: [embed] }));
+                await interactionOrMessage.reply(successMessage);
+                await channel.send({ embeds: [embed] });
             }
 
-            // Log kanalına embed mesaj gönder
-            const logChannel = client.channels.cache.get(id.Mute.mutelogkanalid);
+            const logChannelId = id.Mute?.mutelogkanalid;
+            const logChannel = logChannelId ? client.channels.cache.get(logChannelId) : null;
             if (logChannel) {
-                await logChannel.send({ embeds: [embed] });
+                await logChannel.send({ embeds: [embed] }).catch(() => {});
             }
 
             // Belirtilen süre sonunda mute kaldırma işlemi
             setTimeout(async () => {
                 try {
-                    // Sadece mute rolünü geri al
-                    await member.roles.remove(muteRolID);
-                    
+                    const freshMember = await guild.members.fetch(member.id).catch(() => null);
+                    if (!freshMember || !freshMember.roles.cache.has(muteRolID)) return;
+
+                    await freshMember.roles.remove(muteRolID);
+
                     const unmuteEmbed = new EmbedBuilder()
                         .setColor('#1E1F22')
                         .setTitle('Kullanıcının Mutesi Kaldırıldı')
-                        .setDescription(`${member} kişisinin susturulma süresi doldu ve mute kaldırıldı.`)
+                        .setDescription(`${freshMember} kişisinin susturulma süresi doldu ve mute kaldırıldı.`)
                         .addFields(
                             { name: 'Komutu Kullanan', value: `<@${author.id}>`, inline: true },
                             { name: 'Kanal', value: `${channel}`, inline: true }
                         )
-                        .setAuthor({ name: author.tag, iconURL: author.displayAvatarURL({ dynamic: true }) })
+                        .setAuthor({ name: author.tag, iconURL: author.displayAvatarURL({ extension: 'png' }) })
                         .setTimestamp();
 
-                    // Kanal ve log kanalına unmute bildirimi
-                    await channel.send({ embeds: [unmuteEmbed] });
+                    await channel.send({ embeds: [unmuteEmbed] }).catch(() => {});
                     if (logChannel) {
-                        await logChannel.send({ embeds: [unmuteEmbed] });
+                        await logChannel.send({ embeds: [unmuteEmbed] }).catch(() => {});
                     }
                 } catch (timeoutError) {
                     console.error('Mute kaldırma işlemi sırasında hata oluştu (setTimeout):', timeoutError);
                 }
-            }, muteSüreleri[duration]);
+            }, MUTE_SURELERI[duration]);
 
         } catch (error) {
             console.error('Mute işlemi sırasında bir hata oluştu:', error);
-            const errorMessage = '`Mute işlemi sırasında bir hata oluştu.`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: errorMessage, ephemeral: true })
-                : interactionOrMessage.reply(errorMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Mute işlemi sırasında bir hata oluştu.`');
         }
     },
 };
