@@ -1,98 +1,131 @@
-const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField, MessageFlags } = require('discord.js');
 const id = require('../Settings/idler.json');
 const ayar = require('../Settings/config.json');
 
 module.exports = {
-    // Slash komutu verisi
-    data: new SlashCommandBuilder()
-        .setName('unmute')
-        .setDescription('Bir kullanıcının metin kanallarındaki susturmasını kaldırır.')
-        .addUserOption(option =>
-            option.setName('kullanıcı')
-                .setDescription('Susturması kaldırılacak kullanıcı.')
-                .setRequired(true)),
-    
-    // Prefix komut bilgisi
-    name: 'unmute',
-    aliases: ['susturma-kaldır', 'susturmakaldır'],
+    // Slash komutu verisi
+    data: new SlashCommandBuilder()
+        .setName('unmute')
+        .setDescription('Bir kullanıcının metin kanallarındaki susturmasını kaldırır.')
+        .addUserOption(option =>
+            option.setName('kullanıcı')
+                .setDescription('Susturması kaldırılacak kullanıcı.')
+                .setRequired(true)),
 
-    async execute(interactionOrMessage, args) {
-        const isSlash = interactionOrMessage.isCommand?.();
-        const author = isSlash ? interactionOrMessage.user : interactionOrMessage.author;
-        const guild = interactionOrMessage.guild;
+    // Prefix komut bilgisi
+    name: 'unmute',
+    aliases: ['susturma-kaldır', 'susturmakaldır'],
 
-        let targetMember;
-        if (isSlash) {
-            targetMember = interactionOrMessage.options.getMember('kullanıcı');
-        } else {
-            targetMember = interactionOrMessage.mentions.members.first() || guild.members.cache.get(args[0]);
-        }
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
+        const author = isSlash ? interactionOrMessage.user : interactionOrMessage.author;
+        const guild = interactionOrMessage.guild;
+        const client = interactionOrMessage.client;
+        if (!guild) return;
 
-        // Yetki kontrolü
-        const muteYetkilisiRole = id.Mute.muteyetkiliid;
-        if (!interactionOrMessage.member.roles.cache.has(muteYetkilisiRole) && !interactionOrMessage.member.permissions.has(PermissionsBitField.Flags.ManageRoles) && author.id !== ayar.sahip) {
-            const replyMessage = '`Bu komudu kullanmak için gerekli izinlere sahip değilsin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
+        let targetMember;
+        if (isSlash) {
+            const targetUser = interactionOrMessage.options.getUser('kullanıcı', true);
+            targetMember = interactionOrMessage.options.getMember('kullanıcı')
+                || await guild.members.fetch(targetUser.id).catch(() => null);
+        } else {
+            const rawTarget = args[0]?.replace(/[<@!>]/g, '');
+            targetMember = interactionOrMessage.mentions.members.first()
+                || (rawTarget && /^\d{17,20}$/.test(rawTarget)
+                    ? await guild.members.fetch(rawTarget).catch(() => null)
+                    : null);
+        }
 
-        // Kullanıcı ve argüman kontrolü
-        if (!targetMember) {
-            const replyMessage = '`Metin kanallarından susturmayı kaldırmak için bir üye belirtmelisin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
+        const sendError = async (content, msTime = 3000) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.followUp(payload)
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), msTime);
+            return msg;
+        };
 
-        const muteRoleId = id.Mute.muterolid;
-        if (!targetMember.roles.cache.has(muteRoleId)) {
-            const replyMessage = '`Etiketlenen üyenin metin kanallarında susturulması bulunmamaktadır!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
+        const rawMuteRoles = id.Mute?.muteyetkiliid;
+        const muteYetkiliRolleri = Array.isArray(rawMuteRoles)
+            ? rawMuteRoles
+            : (rawMuteRoles ? [rawMuteRoles] : []);
 
-        if (interactionOrMessage.member.roles.highest.position <= targetMember.roles.highest.position) {
-            const replyMessage = '`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
+        const requesterMember = interactionOrMessage.member || await guild.members.fetch(author.id).catch(() => null);
+        const botMember = guild.members.me || await guild.members.fetch(client.user.id).catch(() => null);
 
-        try {
-            await targetMember.roles.remove(muteRoleId, 'Susturma yetkili tarafından kaldırıldı.');
+        // Yetki kontrolü
+        const isAuthorized =
+            Boolean(requesterMember?.roles.cache.some(r => muteYetkiliRolleri.includes(r.id))) ||
+            Boolean(requesterMember?.permissions.has(PermissionsBitField.Flags.ManageRoles)) ||
+            author.id === ayar.sahip;
 
-            const successEmbed = new EmbedBuilder()
-                .setColor('#00FF00')
-                .setTitle('Susturma Kaldırıldı')
-                .setDescription(`${targetMember} kullanıcısının metin kanallarındaki susturulması başarıyla kaldırıldı.`);
-            
-            isSlash
-                ? await interactionOrMessage.reply({ embeds: [successEmbed] })
-                : await interactionOrMessage.reply({ embeds: [successEmbed] }).then(x => setTimeout(() => x.delete(), 9000));
+        if (!isAuthorized) {
+            return sendError('`Bu komudu kullanmak için gerekli izinlere sahip değilsin!`');
+        }
 
-            await interactionOrMessage.react('✅');
+        if (!botMember?.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+            return sendError('`Botun rolleri yönetme yetkisi yok!`');
+        }
 
-            const muteLogChannel = guild.channels.cache.get(id.Mute.mutelogkanalid);
-            if (muteLogChannel) {
-                const logEmbed = new EmbedBuilder()
-                    .setColor('#f4a460')
-                    .setTitle('Susturma Kaldırıldı')
-                    .addFields(
-                        { name: 'Kullanıcı', value: `${targetMember} (\`${targetMember.id}\`)`, inline: true },
-                        { name: 'Yetkili', value: `${author} (\`${author.id}\`)`, inline: true }
-                    )
-                    .setTimestamp();
-                muteLogChannel.send({ embeds: [logEmbed] });
-            }
+        if (!targetMember) {
+            return sendError('`Metin kanallarından susturmayı kaldırmak için bir üye belirtmelisin!`');
+        }
 
-        } catch (error) {
-            console.error('Unmute işlemi sırasında bir hata oluştu:', error);
-            const errorMessage = '`Susturma kaldırılırken bir hata oluştu.`';
-            isSlash
-                ? await interactionOrMessage.reply({ content: errorMessage, ephemeral: true })
-                : await interactionOrMessage.reply(errorMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-    }
+        const muteRoleId = id.Mute?.muterolid;
+        if (!muteRoleId) {
+            return sendError('`Mute rol ID ayarı bulunamadı.`');
+        }
+
+        if (!targetMember.roles.cache.has(muteRoleId)) {
+            return sendError('`Etiketlenen üyenin metin kanallarında susturulması bulunmamaktadır!`');
+        }
+
+        if (requesterMember && targetMember.id !== guild.ownerId && requesterMember.roles.highest.position <= targetMember.roles.highest.position) {
+            return sendError('`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`');
+        }
+
+        if (!targetMember.manageable) {
+            return sendError('`Bu kullanıcıya rol hiyerarşisi nedeniyle işlem yapamıyorum!`');
+        }
+
+        try {
+            await targetMember.roles.remove(muteRoleId, `Susturma yetkili (${author.tag || author.id}) tarafından kaldırıldı.`);
+
+            const successEmbed = new EmbedBuilder()
+                .setColor('#00FF00')
+                .setTitle('Susturma Kaldırıldı')
+                .setDescription(`${targetMember} kullanıcısının metin kanallarındaki susturulması başarıyla kaldırıldı.`);
+
+            if (isSlash) {
+                await interactionOrMessage.reply({ embeds: [successEmbed] });
+            } else {
+                const msg = await interactionOrMessage.reply({ embeds: [successEmbed] });
+                setTimeout(() => msg.delete().catch(() => {}), 9000);
+                await interactionOrMessage.react('✅').catch(() => {});
+            }
+
+            const logChannelId = id.Mute?.mutelogkanalid;
+            const muteLogChannel = logChannelId
+                ? (guild.channels.cache.get(logChannelId) || await guild.channels.fetch(logChannelId).catch(() => null))
+                : null;
+
+            if (muteLogChannel?.isTextBased?.()) {
+                const logEmbed = new EmbedBuilder()
+                    .setColor('#f4a460')
+                    .setTitle('Susturma Kaldırıldı')
+                    .addFields(
+                        { name: 'Kullanıcı', value: `${targetMember} (\`${targetMember.id}\`)`, inline: true },
+                        { name: 'Yetkili', value: `${author} (\`${author.id}\`)`, inline: true }
+                    )
+                    .setTimestamp();
+                await muteLogChannel.send({ embeds: [logEmbed] }).catch(() => {});
+            }
+        } catch (error) {
+            console.error('Unmute işlemi sırasında bir hata oluştu:', error);
+            return sendError('`Susturma kaldırılırken bir hata oluştu.`');
+        }
+    }
 };
