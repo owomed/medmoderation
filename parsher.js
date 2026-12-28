@@ -1,4 +1,4 @@
-const { Client, Collection, GatewayIntentBits, Partials, ActivityType } = require('discord.js');
+const { Client, Collection, GatewayIntentBits, Partials, ActivityType, REST, Routes, MessageFlags } = require('discord.js');
 const fs = require('fs');
 const mongoose = require('mongoose'); // MongoDB için Mongoose
 const { prefix } = require('./Settings/config.json');
@@ -24,11 +24,23 @@ const slashCommands = [];
 // Komut dosyalarını yükle
 const commandFiles = fs.readdirSync('./commands/').filter(file => file.endsWith('.js'));
 for (const file of commandFiles) {
-    const command = require(`./commands/${file}`);
-    client.commands.set(command.name, command);
+    try {
+        const command = require(`./commands/${file}`);
+        if (!command?.name) {
+            console.warn(`⚠️ commands/${file} dosyasında "name" alanı yok, atlandı.`);
+            continue;
+        }
 
-    if (command.data) {
-        slashCommands.push(command.data.toJSON());
+        client.commands.set(command.name, command);
+
+        if (command.data) {
+            const dataJson = typeof command.data.toJSON === 'function'
+                ? command.data.toJSON()
+                : command.data;
+            slashCommands.push(dataJson);
+        }
+    } catch (err) {
+        console.error(`❌ commands/${file} yüklenirken hata:`, err);
     }
 }
 
@@ -42,7 +54,7 @@ const modConn = mongoose.createConnection(mongoUri, { dbName: dbModName });
 modConn.on('connected', () => console.log(`✅ MongoDB (${dbModName}) bağlantısı kuruldu.`));
 modConn.on('error', (err) => console.error(`❌ MongoDB (${dbModName}) bağlantı hatası:`, err));
 
-// Askida Modeli -> medmod.siciller_ve_askidakiler
+// Askida Modeli -> medmod.askidakiler
 const AskidaSchema = new mongoose.Schema({
     memberId: {
         type: String,
@@ -86,25 +98,36 @@ client.Askida = modConn.model('Askida', AskidaSchema);
 client.Sicil = modConn.model('Sicil', SicilSchema);
 // -------------------------------------------------------------
 
+let slashRegistered = false;
+
+async function registerSlashCommands() {
+    if (slashRegistered) return;
+    const token = process.env.DISCORD_TOKEN || process.env.TOKEN;
+    if (!token) {
+        console.error('❌ Slash komutları kaydedilemedi: DISCORD_TOKEN bulunamadı.');
+        return;
+    }
+
+    const rest = new REST({ version: '10' }).setToken(token);
+
+    try {
+        // İsteğe bağlı test sunucusu: .env içinde GUILD_ID varsa guild-scoped, yoksa global
+        const route = process.env.GUILD_ID
+            ? Routes.applicationGuildCommands(client.user.id, process.env.GUILD_ID)
+            : Routes.applicationCommands(client.user.id);
+
+        await rest.put(route, { body: slashCommands });
+        slashRegistered = true;
+        console.log(`✅ ${slashCommands.length} adet slash komutu kaydedildi (${process.env.GUILD_ID ? 'Guild' : 'Global'}).`);
+    } catch (error) {
+        console.error('❌ Slash komutları kaydedilirken hata oluştu:', error);
+    }
+}
+
 // Bot hazır olduğunda çalışacak kod
 client.once('clientReady', async () => {
     console.log(`Bot ${client.user.tag} olarak aktif!`);
-
-    const { REST } = require('@discordjs/rest');
-    const { Routes } = require('discord-api-types/v9');
-
-    const rest = new REST({ version: '9' }).setToken(process.env.DISCORD_TOKEN);
-
-    try {
-        await rest.put(
-            Routes.applicationCommands(client.user.id),
-            { body: slashCommands },
-        );
-        console.log('Başarıyla global slash komutları kaydedildi.');
-    } catch (error) {
-        console.error('Slash komutları kaydedilirken hata oluştu:', error);
-    }
-
+    await registerSlashCommands();
     setStatus();
 });
 
@@ -125,34 +148,49 @@ function setStatus() {
 // Prefix komutlarını dinle
 client.on('messageCreate', async message => {
     try {
-        if (!message.content.startsWith(prefix) || message.author.bot || message.channel.type === 'dm') return;
+        if (!message.content.startsWith(prefix) || message.author.bot || !message.guild) return;
 
-        const args = message.content.slice(prefix.length).split(/ +/);
-        const commandName = args.shift().toLowerCase();
-        const command = client.commands.get(commandName) || client.commands.find(x => x.aliases && x.aliases.includes(commandName));
+        const args = message.content.slice(prefix.length).trim().split(/\s+/);
+        const commandName = args.shift()?.toLowerCase();
+        if (!commandName) return;
+
+        const command = client.commands.get(commandName)
+            || client.commands.find(x => Array.isArray(x.aliases) && x.aliases.includes(commandName));
 
         if (!command) return;
 
-        await command.execute(message, args);
+        if (typeof command.executeMessage === 'function') {
+            await command.executeMessage(message, args, client);
+        } else if (typeof command.execute === 'function') {
+            await command.execute(message, args, client);
+        }
     } catch (error) {
         console.error('Komut çalıştırma hatası:', error);
-        message.reply('Komut çalıştırılırken bir hata oluştu.');
+        await message.reply('Komut çalıştırılırken bir hata oluştu.').catch(() => {});
     }
 });
 
-// Slash komutlarını ve buton etkileşimlerini dinle
+// Slash komutlarını dinle
 client.on('interactionCreate', async interaction => {
-    if (!interaction.isCommand()) return;
+    if (!interaction.isChatInputCommand()) return;
 
     const command = client.commands.get(interaction.commandName);
-
     if (!command) return;
 
     try {
-        await command.execute(interaction);
+        if (typeof command.executeInteraction === 'function') {
+            await command.executeInteraction(interaction, client);
+        } else if (typeof command.execute === 'function') {
+            await command.execute(interaction, client);
+        }
     } catch (error) {
         console.error('Etkileşim komutu çalıştırılırken hata oluştu:', error);
-        await interaction.reply({ content: 'Bu komut çalıştırılırken bir hata oluştu!', ephemeral: true });
+        const payload = { content: 'Bu komut çalıştırılırken bir hata oluştu!', flags: MessageFlags.Ephemeral };
+        if (interaction.replied || interaction.deferred) {
+            await interaction.followUp(payload).catch(() => {});
+        } else {
+            await interaction.reply(payload).catch(() => {});
+        }
     }
 });
 
@@ -240,4 +278,4 @@ app.listen(port, () => {
     console.log(`Sunucu ${port} portunda çalışıyor`);
 });
 
-client.login(process.env.DISCORD_TOKEN);
+client.login(process.env.DISCORD_TOKEN || process.env.TOKEN);
