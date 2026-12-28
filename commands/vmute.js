@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField, MessageFlags } = require('discord.js');
 // const db = require('quick.db'); // quick.db kaldırıldı
 const id = require('../Settings/idler.json');
 const ayar = require('../Settings/config.json');
@@ -16,85 +16,104 @@ module.exports = {
             option.setName('sebep')
                 .setDescription('Susturma sebebi.')
                 .setRequired(true)),
-    
+
     // Prefix komut bilgisi
     name: 'vmute',
     aliases: ['seslisustur'],
 
-    async execute(interactionOrMessage, args) {
-        const isSlash = interactionOrMessage.isCommand?.();
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
         const author = isSlash ? interactionOrMessage.user : interactionOrMessage.author;
         const guild = interactionOrMessage.guild;
-        const client = interactionOrMessage.client; // Mongoose modelleri için client objesi
+        const client = interactionOrMessage.client;
+        if (!guild) return;
 
         let targetMember, reason;
         if (isSlash) {
-            targetMember = interactionOrMessage.options.getMember('kullanıcı');
-            reason = interactionOrMessage.options.getString('sebep');
+            const targetUser = interactionOrMessage.options.getUser('kullanıcı', true);
+            targetMember = interactionOrMessage.options.getMember('kullanıcı')
+                || await guild.members.fetch(targetUser.id).catch(() => null);
+            reason = interactionOrMessage.options.getString('sebep', true).trim();
         } else {
-            targetMember = interactionOrMessage.mentions.members.first() || guild.members.cache.get(args[0]);
-            reason = args.slice(1).join(' ');
+            const rawTarget = args[0]?.replace(/[<@!>]/g, '');
+            targetMember = interactionOrMessage.mentions.members.first()
+                || (rawTarget && /^\d{17,20}$/.test(rawTarget)
+                    ? await guild.members.fetch(rawTarget).catch(() => null)
+                    : null);
+            reason = args.slice(1).join(' ').trim();
         }
 
-        // Yetki kontrolü (Aynı kaldı)
-        const muteYetkilisiRole = id.Mute.muteyetkiliid;
-        if (!interactionOrMessage.member.roles.cache.has(muteYetkilisiRole) && !interactionOrMessage.member.permissions.has(PermissionsBitField.Flags.MuteMembers) && author.id !== ayar.sahip) {
-            const replyMessage = '`Bu komutu kullanmak için gerekli izinlere sahip değilsin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+        const sendError = async (content, msTime = 3000) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.followUp(payload)
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), msTime);
+            return msg;
+        };
+
+        const rawMuteRoles = id.Mute?.muteyetkiliid;
+        const muteYetkiliRolleri = Array.isArray(rawMuteRoles)
+            ? rawMuteRoles
+            : (rawMuteRoles ? [rawMuteRoles] : []);
+
+        const requesterMember = interactionOrMessage.member || await guild.members.fetch(author.id).catch(() => null);
+        const botMember = guild.members.me || await guild.members.fetch(client.user.id).catch(() => null);
+
+        // Yetki kontrolü
+        const isAuthorized =
+            Boolean(requesterMember?.roles.cache.some(r => muteYetkiliRolleri.includes(r.id))) ||
+            Boolean(requesterMember?.permissions.has(PermissionsBitField.Flags.MuteMembers)) ||
+            author.id === ayar.sahip;
+
+        if (!isAuthorized) {
+            return sendError('`Bu komutu kullanmak için gerekli izinlere sahip değilsin!`');
         }
-        
-        // Argüman ve kullanıcı kontrolleri (Aynı kaldı)
+
+        if (!botMember?.permissions.has(PermissionsBitField.Flags.MuteMembers)) {
+            return sendError('`Botun üyeleri ses kanalında susturma yetkisi yok!`');
+        }
+
         if (!targetMember || !reason) {
-            const replyMessage = '`Ses kanallarında susturmak için üye ve sebep belirtmelisin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-        
-        if (!targetMember.voice.channel) {
-            const replyMessage = '`Üye ses kanalında bulunmamaktadır!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-        
-        if (targetMember.voice.mute) {
-            const replyMessage = '`Etiketlenen kullanıcı zaten ses kanallarında susturulmuş!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Ses kanallarında susturmak için üye ve sebep belirtmelisin!`');
         }
 
-        if (interactionOrMessage.member.roles.highest.position <= targetMember.roles.highest.position) {
-            const replyMessage = '`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+        if (!targetMember.voice?.channel) {
+            return sendError('`Üye ses kanalında bulunmamaktadır!`');
         }
-        
+
+        if (targetMember.voice.mute) {
+            return sendError('`Etiketlenen kullanıcı zaten ses kanallarında susturulmuş!`');
+        }
+
+        if (requesterMember && targetMember.id !== guild.ownerId && requesterMember.roles.highest.position <= targetMember.roles.highest.position) {
+            return sendError('`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`');
+        }
+
         try {
             // Ses kanalında kalıcı susturma işlemi (Discord API)
             await targetMember.voice.setMute(true, reason);
-            
-            // ⭐️ MONGODB (Mongoose) SİCİL KAYDI BAŞLANGIÇ
+
+            // MONGODB (Mongoose) SİCİL KAYDI
             const sicilData = {
                 Yetkili: author.id,
-                Tip: "VOICE MUTE", // Süresiz ses susturması
+                Tip: 'VOICE MUTE',
                 Sebep: reason,
                 Zaman: Date.now(),
-                Süre: "Kalıcı" // Kalıcı olduğunu belirtmek için bu alanı ekliyoruz.
+                Süre: 'Kalıcı'
             };
-            
-            // Eski quick.db: await db.push(`üye.${targetMember.id}.sicil`, sicilData);
-            await client.Sicil.findOneAndUpdate(
-                { memberId: targetMember.id },
-                { $push: { sicil: sicilData } },
-                { upsert: true, new: true }
-            );
-            // ⭐️ MONGODB SİCİL KAYDI BİTİŞ
-            
+
+            if (client.Sicil) {
+                await client.Sicil.findOneAndUpdate(
+                    { memberId: targetMember.id },
+                    { $push: { sicil: sicilData } },
+                    { upsert: true, new: true }
+                );
+            }
+
             const successEmbed = new EmbedBuilder()
                 .setColor('#00FF00')
                 .setTitle('Ses Susturma Başarılı')
@@ -104,33 +123,35 @@ module.exports = {
                 )
                 .setTimestamp();
 
-            isSlash
-                ? await interactionOrMessage.reply({ embeds: [successEmbed] })
-                : await interactionOrMessage.reply({ embeds: [successEmbed] }).then(x => setTimeout(() => x.delete(), 9000));
-            
-            await interactionOrMessage.react('🔇');
+            if (isSlash) {
+                await interactionOrMessage.reply({ embeds: [successEmbed] });
+            } else {
+                const msg = await interactionOrMessage.reply({ embeds: [successEmbed] });
+                setTimeout(() => msg.delete().catch(() => {}), 9000);
+                await interactionOrMessage.react('🔇').catch(() => {});
+            }
 
-            // Log kanalına gönderim (Aynı kaldı)
-            const muteLogChannel = guild.channels.cache.get(id.Mute.mutelogkanalid);
-            if (muteLogChannel) {
+            const logChannelId = id.Mute?.mutelogkanalid;
+            const muteLogChannel = logChannelId
+                ? (guild.channels.cache.get(logChannelId) || await guild.channels.fetch(logChannelId).catch(() => null))
+                : null;
+
+            if (muteLogChannel?.isTextBased?.()) {
                 const logEmbed = new EmbedBuilder()
                     .setColor('#97ffff')
                     .setTitle('Kalıcı Ses Susturma')
-                    .setDescription(`
-                        **Kullanıcı:** ${targetMember} (\`${targetMember.id}\`)
-                        **Yetkili:** ${author} (\`${author.id}\`)
-                        **Sebep:** \`${reason}\`
-                        **Süre:** \`Kalıcı\`
-                    `)
+                    .setDescription(
+                        `**Kullanıcı:** ${targetMember} (\`${targetMember.id}\`)\n` +
+                        `**Yetkili:** ${author} (\`${author.id}\`)\n` +
+                        `**Sebep:** \`${reason}\`\n` +
+                        `**Süre:** \`Kalıcı\``
+                    )
                     .setTimestamp();
-                muteLogChannel.send({ embeds: [logEmbed] });
+                await muteLogChannel.send({ embeds: [logEmbed] }).catch(() => {});
             }
         } catch (error) {
             console.error('vmute komutu hatası:', error);
-            const errorMessage = '`Kullanıcı ses kanalında susturulurken bir hata oluştu.`';
-            isSlash
-                ? await interactionOrMessage.reply({ content: errorMessage, ephemeral: true })
-                : await interactionOrMessage.reply(errorMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Kullanıcı ses kanalında susturulurken bir hata oluştu.`');
         }
     }
 };
