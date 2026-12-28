@@ -12,16 +12,17 @@ module.exports = {
     description: 'Botun pingini gösterir.',
 
     async execute(interactionOrMessage) {
-        let isSlash = interactionOrMessage.isCommand?.();
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
 
-        // Send an initial reply to get a starting timestamp
-        const initialReply = await interactionOrMessage.reply({ content: 'Ping hesaplanıyor...', fetchReply: true });
+        // Başlangıç mesajını gönder ve zaman damgasını al
+        const initialReply = await interactionOrMessage.reply({
+            content: 'Ping hesaplanıyor...',
+            fetchReply: true
+        });
 
-        // Calculate message latency (ping)
-        const messageLatency = initialReply.createdTimestamp - interactionOrMessage.createdTimestamp;
-
-        // Get API latency directly from the client's WebSocket
-        const apiLatency = interactionOrMessage.client.ws.ping;
+        const replyTimestamp = initialReply?.createdTimestamp ?? Date.now();
+        const messageLatency = Math.max(0, replyTimestamp - interactionOrMessage.createdTimestamp);
+        const apiLatency = Math.round(interactionOrMessage.client.ws.ping);
 
         const embed = new EmbedBuilder()
             .setColor('Random')
