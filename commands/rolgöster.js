@@ -1,102 +1,119 @@
-const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
 const id = require('../Settings/idler.json');
 const ayar = require('../Settings/config.json');
 
 module.exports = {
-    // Slash komutu verisi
-    data: new SlashCommandBuilder()
-        .setName('rolgöster')
-        .setDescription('Belirtilen roldeki üyeleri listeler.')
-        .addRoleOption(option =>
-            option.setName('rol')
-                .setDescription('Listelenecek rol.')
-                .setRequired(true)),
+    // Slash komutu verisi
+    data: new SlashCommandBuilder()
+        .setName('rolgöster')
+        .setDescription('Belirtilen roldeki üyeleri listeler.')
+        .addRoleOption(option =>
+            option.setName('rol')
+                .setDescription('Listelenecek rol.')
+                .setRequired(true)),
 
-    // Prefix komut bilgisi
-    name: 'rolgöster',
-    aliases: ['rol-göster', "rolgoster", "rol-goster"],
+    // Prefix komut bilgisi
+    name: 'rolgöster',
+    aliases: ['rol-göster', 'rolgoster', 'rol-goster'],
 
-    async execute(interactionOrMessage, args) {
-        let isSlash = interactionOrMessage.isCommand?.();
-        let role, author, guild;
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
+        const guild = interactionOrMessage.guild;
+        if (!guild) return;
 
-        if (isSlash) {
-            role = interactionOrMessage.options.getRole('rol');
-            author = interactionOrMessage.user;
-            guild = interactionOrMessage.guild;
-        } else {
-            role = interactionOrMessage.mentions.roles.first() || interactionOrMessage.guild.roles.cache.get(args[0]);
-            author = interactionOrMessage.author;
-            guild = interactionOrMessage.guild;
-        }
+        let role, author;
 
-        const yetkiliRolleri = id.Roles.roleyetkiliid; // rolyetkiliid olarak ayar dosyanıza eklediğiniz rol ID'leri
-        const requesterMember = await guild.members.fetch(author.id);
+        if (isSlash) {
+            role = interactionOrMessage.options.getRole('rol', true);
+            author = interactionOrMessage.user;
+        } else {
+            const rawRoleId = args[0]?.replace(/[<@&>]/g, '');
+            role = interactionOrMessage.mentions.roles.first()
+                || (rawRoleId && /^\d{17,20}$/.test(rawRoleId)
+                    ? (guild.roles.cache.get(rawRoleId) || await guild.roles.fetch(rawRoleId).catch(() => null))
+                    : null);
+            author = interactionOrMessage.author;
+        }
 
-        // Yetki kontrolü (Sadece Rol ve Sahip)
-        if (!requesterMember.roles.cache.some(r => yetkiliRolleri.includes(r.id)) && author.id !== ayar.sahip) {
-            const replyMessage = '`Bu komudu kullanmak için gerekli yetkili role sahip değilsin!`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
+        const sendError = async (content, msTime = 3000) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.editReply({ content }).catch(() => {})
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), msTime);
+            return msg;
+        };
 
-        // Rol argümanı kontrolü
-        if (!role) {
-            const replyMessage = '`Rol görüntüleyebilmek için bir rol etiketlemeli veya rol ID\'si girmelisin.`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
+        const rawRoleIds = id.Roles?.roleyetkiliid;
+        const yetkiliRolleri = Array.isArray(rawRoleIds)
+            ? rawRoleIds
+            : (rawRoleIds ? [rawRoleIds] : []);
 
-        try {
-            await guild.members.fetch(); // Tüm üyelerin rollerini önbelleğe al
-            const membersWithRole = role.members;
-            const total = membersWithRole.size;
+        const requesterMember = interactionOrMessage.member || await guild.members.fetch(author.id).catch(() => null);
 
-            if (total === 0) {
-                const replyMessage = `\`• ${role.name}\` rolüne sahip hiç kimse bulunamadı.`;
-                return isSlash
-                    ? interactionOrMessage.reply({ content: replyMessage })
-                    : interactionOrMessage.reply(replyMessage);
-            }
+        // Yetki kontrolü (Sadece Rol ve Sahip)
+        if (!requesterMember?.roles.cache.some(r => yetkiliRolleri.includes(r.id)) && author.id !== ayar.sahip) {
+            return sendError('`Bu komudu kullanmak için gerekli yetkili role sahip değilsin!`');
+        }
 
-            // Kullanıcı listesini 1000 karakteri geçmeyecek şekilde parçalara ayırma
-            const memberList = membersWithRole.map(member => `<@${member.id}> \`(${member.user.tag})\``).join("\n");
-            const chunks = [];
-            let currentChunk = "";
+        // Rol argümanı kontrolü
+        if (!role) {
+            return sendError('`Rol görüntüleyebilmek için bir rol etiketlemeli veya rol ID\'si girmelisin.`');
+        }
 
-            memberList.split("\n").forEach(line => {
-                if ((currentChunk + line).length > 1900) { // Discord Embed limiti 4096, field value 1024. Daha güvenli olması için 1900 kullanıldı.
-                    chunks.push(currentChunk);
-                    currentChunk = "";
-                }
-                currentChunk += (currentChunk === "" ? "" : "\n") + line;
-            });
-            chunks.push(currentChunk);
+        try {
+            if (isSlash) {
+                await interactionOrMessage.deferReply();
+            }
 
-            const mainEmbed = new EmbedBuilder()
-                .setColor(role.hexColor === '#000000' ? '#1E1F22' : role.hexColor)
-                .setTitle(`\`${role.name}\` Rolüne Sahip Üyeler`)
-                .setDescription(`Bu rolde toplam **${total}** üye bulunuyor.`)
-                .setTimestamp();
+            await guild.members.fetch();
+            const freshRole = guild.roles.cache.get(role.id) || role;
+            const membersWithRole = freshRole.members;
+            const total = membersWithRole.size;
 
-            await interactionOrMessage.reply({ embeds: [mainEmbed] });
-            
-            // Parçalanmış listeyi ayrı mesajlar olarak gönderme
-            for (const chunk of chunks) {
-                const chunkEmbed = new EmbedBuilder()
-                    .setDescription(chunk);
-                    
-                await (isSlash ? interactionOrMessage.channel : interactionOrMessage.channel).send({ embeds: [chunkEmbed] });
-            }
+            if (total === 0) {
+                const replyMessage = `\`• ${freshRole.name}\` rolüne sahip hiç kimse bulunamadı.`;
+                return isSlash
+                    ? interactionOrMessage.editReply({ content: replyMessage })
+                    : interactionOrMessage.reply(replyMessage);
+            }
 
-        } catch (error) {
-            console.error('Rol listeleme işlemi sırasında bir hata oluştu:', error);
-            const errorMessage = '`Rol listeleme işlemi sırasında bir hata oluştu.`';
-            return isSlash
-                ? interactionOrMessage.reply({ content: errorMessage, ephemeral: true })
-                : interactionOrMessage.reply(errorMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-    }
+            const lines = membersWithRole.map(member => `<@${member.id}> \`(${member.user.tag})\``);
+            const chunks = [];
+            let currentChunk = '';
+
+            for (const line of lines) {
+                if ((currentChunk + (currentChunk ? '\n' : '') + line).length > 1900) {
+                    if (currentChunk) chunks.push(currentChunk);
+                    currentChunk = line;
+                } else {
+                    currentChunk += (currentChunk ? '\n' : '') + line;
+                }
+            }
+            if (currentChunk) chunks.push(currentChunk);
+
+            const mainEmbed = new EmbedBuilder()
+                .setColor(freshRole.hexColor === '#000000' ? '#1E1F22' : freshRole.hexColor)
+                .setTitle(`\`${freshRole.name}\` Rolüne Sahip Üyeler`)
+                .setDescription(`Bu rolde toplam **${total}** üye bulunuyor.`)
+                .setTimestamp();
+
+            if (isSlash) {
+                await interactionOrMessage.editReply({ embeds: [mainEmbed] });
+            } else {
+                await interactionOrMessage.reply({ embeds: [mainEmbed] });
+            }
+
+            for (const chunk of chunks) {
+                const chunkEmbed = new EmbedBuilder().setDescription(chunk);
+                await interactionOrMessage.channel.send({ embeds: [chunkEmbed] });
+            }
+        } catch (error) {
+            console.error('Rol listeleme işlemi sırasında bir hata oluştu:', error);
+            return sendError('`Rol listeleme işlemi sırasında bir hata oluştu.`');
+        }
+    }
 };
