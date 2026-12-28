@@ -1,9 +1,10 @@
-const { SlashCommandBuilder, EmbedBuilder, GuildMember, PermissionsBitField } = require('discord.js');
-// const db = require("quick.db"); // quick.db kaldırıldı.
+const { SlashCommandBuilder, EmbedBuilder, GuildMember, PermissionsBitField, MessageFlags } = require('discord.js');
 const id = require('../Settings/idler.json');
 const ayar = require('../Settings/config.json');
 
 module.exports = {
+    name: 'ban',
+    aliases: ['yasakla'],
     data: new SlashCommandBuilder()
         .setName('ban')
         .setDescription('Belirtilen kullanıcıyı sunucudan yasaklar.')
@@ -15,109 +16,109 @@ module.exports = {
             option.setName('sebep')
                 .setDescription('Yasaklama sebebi.')
                 .setRequired(true)),
-    async execute(interactionOrMessage) {
-        let member, reason, targetId, channel, author, isSlash;
-        const client = interactionOrMessage.client;
-        const banYetkiliRolleri = id.Ban.banyetkiliid;
 
-        if (interactionOrMessage.isCommand?.()) {
-            isSlash = true;
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
+        const client = interactionOrMessage.client;
+        const guild = interactionOrMessage.guild;
+        if (!guild) return;
+
+        const rawBanRoles = id.Ban?.banyetkiliid;
+        const banYetkiliRolleri = Array.isArray(rawBanRoles)
+            ? rawBanRoles
+            : (rawBanRoles ? [rawBanRoles] : []);
+
+        let member, reason, targetId, author;
+
+        if (isSlash) {
             author = interactionOrMessage.user;
-            channel = interactionOrMessage.channel;
-            member = interactionOrMessage.options.getMember('kullanıcı');
-            reason = interactionOrMessage.options.getString('sebep');
-            targetId = interactionOrMessage.options.getUser('kullanıcı').id;
+            const targetUser = interactionOrMessage.options.getUser('kullanıcı', true);
+            targetId = targetUser.id;
+            member = interactionOrMessage.options.getMember('kullanıcı')
+                || await guild.members.fetch(targetId).catch(() => null);
+            reason = interactionOrMessage.options.getString('sebep', true);
         } else {
-            isSlash = false;
             author = interactionOrMessage.author;
-            channel = interactionOrMessage.channel;
-            const args = interactionOrMessage.content.slice(1).trim().split(/ +/);
-            member = interactionOrMessage.mentions.members.first() || interactionOrMessage.guild.members.cache.get(args[1]);
-            reason = args.slice(2).join(' ');
-            targetId = args[1];
+            const rawTarget = args[0]?.replace(/[<@!>]/g, '');
+            targetId = interactionOrMessage.mentions.members.first()?.id || rawTarget;
+            member = interactionOrMessage.mentions.members.first()
+                || (rawTarget && /^\d{17,20}$/.test(rawTarget)
+                    ? await guild.members.fetch(rawTarget).catch(() => null)
+                    : null);
+            reason = args.slice(1).join(' ').trim();
         }
 
-        // Yetki kontrolü (Aynı kaldı)
-        const requesterMember = await interactionOrMessage.guild.members.fetch(author.id);
-        const hasRolePermission = requesterMember.roles.cache.some(role => banYetkiliRolleri.includes(role.id));
+        const sendError = async (content) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.followUp(payload)
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), 3000);
+            return msg;
+        };
+
+        // Yetki kontrolü
+        const requesterMember = interactionOrMessage.member || await guild.members.fetch(author.id).catch(() => null);
+        const hasRolePermission = Boolean(requesterMember?.roles.cache.some(role => banYetkiliRolleri.includes(role.id)));
         const isBotOwner = author.id === ayar.sahip;
 
         if (!hasRolePermission && !isBotOwner) {
-            const replyMessage = '`Bu komudu kullanmak için gerekli yetkili role sahip değilsin!`';
-            if (isSlash) {
-                return interactionOrMessage.reply({ content: replyMessage, ephemeral: true });
-            } else {
-                return interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-            }
+            return sendError('`Bu komudu kullanmak için gerekli yetkili role sahip değilsin!`');
         }
 
-        // Bot yetki kontrolü (Aynı kaldı)
-        const botMember = await interactionOrMessage.guild.members.fetch(interactionOrMessage.client.user.id);
+        // Bot yetki kontrolü
+        const botMember = guild.members.me || await guild.members.fetch(client.user.id);
         if (!botMember.permissions.has(PermissionsBitField.Flags.BanMembers)) {
-            const replyMessage = '`Botun bu komudu kullanmak için gerekli izinlere sahip değil!`';
-            if (isSlash) {
-                return interactionOrMessage.reply({ content: replyMessage, ephemeral: true });
-            } else {
-                return interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-            }
+            return sendError('`Botun bu komudu kullanmak için gerekli izinlere sahip değil!`');
         }
 
-        // Sebep ve hedef kontrolü (Aynı kaldı)
-        if (!targetId || !reason) {
-            const replyMessage = '`Banlayabilmek için üye veya ID ve sebep belirtmelisin!`';
-            if (isSlash) {
-                return interactionOrMessage.reply({ content: replyMessage, ephemeral: true });
-            } else {
-                return interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-            }
+        // Sebep ve hedef kontrolü
+        if (!targetId || !/^\d{17,20}$/.test(targetId) || !reason) {
+            return sendError('`Banlayabilmek için üye veya ID ve sebep belirtmelisin!`');
         }
 
-        // Pozisyon kontrolü (Aynı kaldı)
-        if (member instanceof GuildMember && requesterMember.roles.highest.position <= member.roles.highest.position) {
-            const replyMessage = '`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`';
-            if (isSlash) {
-                return interactionOrMessage.reply({ content: replyMessage, ephemeral: true });
-            } else {
-                return interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-            }
+        // Pozisyon kontrolü
+        if (member instanceof GuildMember && requesterMember && requesterMember.roles.highest.position <= member.roles.highest.position) {
+            return sendError('`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`');
+        }
+
+        if (member instanceof GuildMember && !member.bannable) {
+            return sendError('`Bu kullanıcıyı rol hiyerarşisi nedeniyle yasaklayamıyorum!`');
         }
 
         let userToBan;
         if (member) {
-            userToBan = member;
+            userToBan = member.user;
         } else {
             try {
-                userToBan = await interactionOrMessage.client.users.fetch(targetId);
+                userToBan = await client.users.fetch(targetId);
             } catch {
-                const replyMessage = '`Geçerli bir kullanıcı veya ID belirtmedin!`';
-                if (isSlash) {
-                    return interactionOrMessage.reply({ content: replyMessage, ephemeral: true });
-                } else {
-                    return interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-                }
+                return sendError('`Geçerli bir kullanıcı veya ID belirtmedin!`');
             }
         }
 
         try {
-            await interactionOrMessage.guild.members.ban(userToBan.id, { reason: reason });
+            await guild.members.ban(userToBan.id, { reason });
 
-            // ⭐️ MONGODB (Mongoose) SİCİL KAYDI
+            // MongoDB (Mongoose) sicil kaydı
             const sicilData = {
                 Yetkili: author.id,
-                Tip: "BAN",
+                Tip: 'BAN',
                 Sebep: reason,
                 Zaman: Date.now()
             };
 
-            // Sicil modelini kullanarak kullanıcının sicil dizisine yeni kaydı ekle
-            // upsert: true, eğer kullanıcı kaydı yoksa yeni bir doküman oluşturur.
-            await client.Sicil.findOneAndUpdate(
-                { memberId: userToBan.id },
-                { $push: { sicil: sicilData } },
-                { upsert: true, new: true }
-            );
+            if (client.Sicil) {
+                await client.Sicil.findOneAndUpdate(
+                    { memberId: userToBan.id },
+                    { $push: { sicil: sicilData } },
+                    { upsert: true, new: true }
+                );
+            }
 
-            // Log Embed ve Mesajlar (Aynı kaldı)
             const banEmbed = new EmbedBuilder()
                 .setColor('#FF0000')
                 .setTitle('Kullanıcı Yasaklandı')
@@ -128,27 +129,22 @@ module.exports = {
                     { name: 'Yasaklayan Yetkili', value: `<@${author.id}>`, inline: true }
                 )
                 .setTimestamp()
-                .setFooter({ text: `${author.tag}`, iconURL: author.displayAvatarURL({ dynamic: true }) });
+                .setFooter({ text: `${author.tag}`, iconURL: author.displayAvatarURL({ extension: 'png' }) });
 
-            const logChannel = interactionOrMessage.client.channels.cache.get(id.Ban.banlogkanalid);
+            const logChannelId = id.Ban?.banlogkanalid;
+            const logChannel = logChannelId ? client.channels.cache.get(logChannelId) : null;
             if (logChannel) {
-                logChannel.send({ embeds: [banEmbed] });
+                await logChannel.send({ embeds: [banEmbed] }).catch(() => {});
             }
 
             const successMsg = `\`${userToBan.tag || userToBan.username}\` adlı kullanıcı başarıyla banlandı.`;
             if (isSlash) {
-                return interactionOrMessage.reply({ content: successMsg, ephemeral: false });
-            } else {
-                return interactionOrMessage.reply(successMsg);
+                return interactionOrMessage.reply({ content: successMsg });
             }
+            return interactionOrMessage.reply(successMsg);
         } catch (error) {
             console.error('Komut çalıştırma hatası:', error);
-            const replyMessage = '`Bir hata oluştu veya kullanıcı zaten banlanmış olabilir!`';
-            if (isSlash) {
-                return interactionOrMessage.reply({ content: replyMessage, ephemeral: true });
-            } else {
-                return interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-            }
+            return sendError('`Bir hata oluştu veya kullanıcı zaten banlanmış olabilir!`');
         }
     }
 };
