@@ -57,6 +57,13 @@ module.exports = {
 
             // MONGODB VERİ ÇEKME İŞLEMİ
             const sicilData = await client.Sicil.findOne({ memberId: user.id });
+            console.log('SICIL_DEBUG:', {
+    modelDb: client.Sicil?.db?.name,
+    modelCol: client.Sicil?.collection?.name,
+    queriedId: user.id,
+    found: Boolean(sicilData),
+    length: Array.isArray(sicilData?.sicil) ? sicilData.sicil.length : null
+});
             const tumSicil = Array.isArray(sicilData?.sicil) ? sicilData.sicil : [];
 
             const süresiz = tumSicil.filter(ceza =>
