@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, PermissionsBitField, MessageFlags } = require('discord.js');
 const ms = require('ms');
 // const db = require('quick.db'); // quick.db kaldırıldı
 const id = require('../Settings/idler.json');
@@ -26,159 +26,192 @@ module.exports = {
     name: 'tempjail',
     aliases: ['sürelijail', 'süreli-jail', 'temp-jail'],
 
-    async execute(interactionOrMessage, args) {
-        const isSlash = interactionOrMessage.isCommand?.();
+    async execute(interactionOrMessage, args = []) {
+        const isSlash = Boolean(interactionOrMessage.isChatInputCommand?.() || interactionOrMessage.isCommand?.());
         const author = isSlash ? interactionOrMessage.user : interactionOrMessage.author;
         const guild = interactionOrMessage.guild;
-        const client = interactionOrMessage.client; // Mongoose modelleri için client objesi
+        const client = interactionOrMessage.client;
+        if (!guild) return;
 
         let targetMember, duration, reason;
         if (isSlash) {
-            targetMember = interactionOrMessage.options.getMember('kullanıcı');
-            duration = interactionOrMessage.options.getString('süre');
-            reason = interactionOrMessage.options.getString('sebep');
+            const targetUser = interactionOrMessage.options.getUser('kullanıcı', true);
+            targetMember = interactionOrMessage.options.getMember('kullanıcı')
+                || await guild.members.fetch(targetUser.id).catch(() => null);
+            duration = interactionOrMessage.options.getString('süre', true).trim();
+            reason = interactionOrMessage.options.getString('sebep', true).trim();
         } else {
-            targetMember = interactionOrMessage.mentions.members.first() || guild.members.cache.get(args[0]);
-            duration = args[1];
-            reason = args.slice(2).join(' ');
+            const rawTarget = args[0]?.replace(/[<@!>]/g, '');
+            targetMember = interactionOrMessage.mentions.members.first()
+                || (rawTarget && /^\d{17,20}$/.test(rawTarget)
+                    ? await guild.members.fetch(rawTarget).catch(() => null)
+                    : null);
+            duration = args[1]?.trim();
+            reason = args.slice(2).join(' ').trim();
         }
 
-        // Yetki kontrolü (Aynı kaldı)
-        const jailYetkilisiRole = id.Jail.jailyetkiliid;
-        if (!interactionOrMessage.member.roles.cache.has(jailYetkilisiRole) && !interactionOrMessage.member.permissions.has(PermissionsBitField.Flags.ManageRoles) && author.id !== ayar.sahip) {
-            const replyMessage = '`Bu komudu kullanmak için gerekli izinlere sahip değilsin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+        const sendError = async (content, msTime = 3000) => {
+            if (isSlash) {
+                const payload = { content, flags: MessageFlags.Ephemeral };
+                return interactionOrMessage.replied || interactionOrMessage.deferred
+                    ? interactionOrMessage.followUp(payload)
+                    : interactionOrMessage.reply(payload);
+            }
+            const msg = await interactionOrMessage.reply(content);
+            setTimeout(() => msg.delete().catch(() => {}), msTime);
+            return msg;
+        };
+
+        const rawJailRoles = id.Jail?.jailyetkiliid;
+        const jailYetkiliRolleri = Array.isArray(rawJailRoles)
+            ? rawJailRoles
+            : (rawJailRoles ? [rawJailRoles] : []);
+
+        const requesterMember = interactionOrMessage.member || await guild.members.fetch(author.id).catch(() => null);
+        const botMember = guild.members.me || await guild.members.fetch(client.user.id).catch(() => null);
+
+        // Yetki kontrolü
+        const isAuthorized =
+            Boolean(requesterMember?.roles.cache.some(r => jailYetkiliRolleri.includes(r.id))) ||
+            Boolean(requesterMember?.permissions.has(PermissionsBitField.Flags.ManageRoles)) ||
+            author.id === ayar.sahip;
+
+        if (!isAuthorized) {
+            return sendError('`Bu komudu kullanmak için gerekli izinlere sahip değilsin!`');
         }
-        
-        // Argüman ve kullanıcı kontrolleri (Aynı kaldı)
+
+        if (!botMember?.permissions.has(PermissionsBitField.Flags.ManageRoles)) {
+            return sendError('`Botun rolleri yönetme yetkisi yok!`');
+        }
+
         if (!targetMember || !duration || !reason) {
-            const replyMessage = '`Jaile atmak için üye, süre(1s,1m,1h,1d) ve sebep belirtmelisin!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-        
-        const jailRoleId = id.Jail.jailrolid;
-        
-        if (targetMember.roles.cache.has(jailRoleId)) {
-            const replyMessage = '`Etiketlenen üye zaten jailde!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
-        }
-        
-        if (interactionOrMessage.member.roles.highest.position <= targetMember.roles.highest.position) {
-            const replyMessage = '`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`';
-            return isSlash 
-                ? interactionOrMessage.reply({ content: replyMessage, ephemeral: true })
-                : interactionOrMessage.reply(replyMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Jaile atmak için üye, süre(1s,1m,1h,1d) ve sebep belirtmelisin!`');
         }
 
-        const jailLogChannelId = id.Jail.jaillogkanalid;
+        const durationMs = typeof ms === 'function' ? ms(duration) : NaN;
+        if (!Number.isFinite(durationMs) || durationMs <= 0) {
+            return sendError('`Geçerli bir süre belirtmelisin! (örn: 1m, 1h, 1d)`');
+        }
+
+        const jailRoleId = id.Jail?.jailrolid;
+        if (!jailRoleId) {
+            return sendError('`Jail rol ID ayarı bulunamadı.`');
+        }
+
+        if (targetMember.roles.cache.has(jailRoleId)) {
+            return sendError('`Etiketlenen üye zaten jailde!`');
+        }
+
+        if (requesterMember && targetMember.id !== guild.ownerId && requesterMember.roles.highest.position <= targetMember.roles.highest.position) {
+            return sendError('`Etiketlediğin kullanıcı senden üst veya senle aynı pozisyonda!`');
+        }
+
+        if (!targetMember.manageable) {
+            return sendError('`Bu kullanıcıya rol hiyerarşisi nedeniyle jail uygulayamıyorum!`');
+        }
+
+        const jailLogChannelId = id.Jail?.jaillogkanalid;
 
         try {
-            // Kullanıcının mevcut rollerini al (jail rolü hariç)
-            const oldRoles = targetMember.roles.cache.filter(r => r.id !== guild.id && r.id !== jailRoleId).map(r => r.id);
-            
-            // ⭐️ MONGODB (Mongoose) İŞLEMLERİ BAŞLANGIÇ
+            // Kullanıcının mevcut rollerini al (jail rolü ve @everyone hariç)
+            const oldRoles = targetMember.roles.cache
+                .filter(r => r.id !== guild.id && r.id !== jailRoleId && r.position < botMember.roles.highest.position && !r.managed)
+                .map(r => r.id);
 
-            // 1. Sicil kaydını ekle (TEMPJAIL tipinde)
+            // MONGODB (Mongoose) İŞLEMLERİ
             const sicilData = {
                 Yetkili: author.id,
-                Tip: "TEMPJAIL",
+                Tip: 'TEMPJAIL',
                 Sebep: reason,
                 Zaman: Date.now(),
                 Süre: duration
             };
-            // Eski quick.db: db.push(`üye.${targetMember.id}.ssicil`, sicilData);
-            await client.Sicil.findOneAndUpdate(
-                { memberId: targetMember.id },
-                { $push: { sicil: sicilData } },
-                { upsert: true, new: true }
-            );
 
-            // 2. Kullanıcının eski rollerini kaydet (Askida modeline)
-            // Eski quick.db: db.set(`üye.${targetMember.id}.sroller`, oldRoles);
-            await client.Askida.findOneAndUpdate(
-                { memberId: targetMember.id },
-                { 
-                    roles: oldRoles, 
-                    kaynak: 'JAIL' // Süreli veya süresiz jail için aynı etiketi kullanıyoruz.
-                },
-                { upsert: true, new: true }
-            );
-
-            // ⭐️ MONGODB İŞLEMLERİ BİTİŞ
-
-            // Rol ataması (Aynı kaldı)
-            await targetMember.roles.set([jailRoleId]);
-            
-            // Başarı mesajı (Aynı kaldı)
-            const successMessage = `\`${targetMember.user.tag}\` kullanıcısı başarıyla \`${duration}\` boyunca jaile atıldı.`;
-            if (isSlash) {
-                await interactionOrMessage.reply({ content: successMessage });
-            } else {
-                await interactionOrMessage.reply(successMessage);
+            if (client.Sicil) {
+                await client.Sicil.findOneAndUpdate(
+                    { memberId: targetMember.id },
+                    { $push: { sicil: sicilData } },
+                    { upsert: true, new: true }
+                );
             }
 
-            // Log kanalına gönderim (Aynı kaldı)
-            const jailLogChannel = guild.channels.cache.get(jailLogChannelId);
-            if (jailLogChannel) {
+            if (client.Askida) {
+                await client.Askida.findOneAndUpdate(
+                    { memberId: targetMember.id },
+                    {
+                        roles: oldRoles,
+                        kaynak: 'JAIL'
+                    },
+                    { upsert: true, new: true }
+                );
+            }
+
+            // Rol ataması
+            await targetMember.roles.set([jailRoleId], `Tempjail (${duration}): ${reason}`);
+
+            const successMessage = `\`${targetMember.user.tag}\` kullanıcısı başarıyla \`${duration}\` boyunca jaile atıldı.`;
+            await interactionOrMessage.reply({ content: successMessage });
+
+            const jailLogChannel = jailLogChannelId
+                ? (guild.channels.cache.get(jailLogChannelId) || await guild.channels.fetch(jailLogChannelId).catch(() => null))
+                : null;
+
+            if (jailLogChannel?.isTextBased?.()) {
                 const logEmbed = new EmbedBuilder()
                     .setColor('#FF5555')
                     .setTitle('Geçici Jail')
-                    .setDescription(`
-                        **Kullanıcı:** ${targetMember} (\`${targetMember.id}\`)
-                        **Yetkili:** ${author} (\`${author.id}\`)
-                        **Sebep:** \`${reason}\`
-                        **Süre:** \`${duration}\`
-                    `)
+                    .setDescription(
+                        `**Kullanıcı:** ${targetMember} (\`${targetMember.id}\`)\n` +
+                        `**Yetkili:** ${author} (\`${author.id}\`)\n` +
+                        `**Sebep:** \`${reason}\`\n` +
+                        `**Süre:** \`${duration}\``
+                    )
                     .setTimestamp();
-                jailLogChannel.send({ embeds: [logEmbed] });
+                await jailLogChannel.send({ embeds: [logEmbed] }).catch(() => {});
             }
 
             // Jail süresi bittiğinde
             setTimeout(async () => {
-                const member = guild.members.cache.get(targetMember.id);
-                if (!member || !member.roles.cache.has(jailRoleId)) return; // Üye sunucuda değilse veya jailde değilse işlem yapma
+                try {
+                    const member = await guild.members.fetch(targetMember.id).catch(() => null);
+                    if (!member || !member.roles.cache.has(jailRoleId)) return;
 
-                // ⭐️ MONGODB ROLLBACK İŞLEMLERİ BAŞLANGIÇ
+                    const askidaData = client.Askida
+                        ? await client.Askida.findOne({ memberId: member.id, kaynak: 'JAIL' })
+                        : null;
+                    const savedRoles = Array.isArray(askidaData?.roles) ? askidaData.roles : null;
 
-                // Kaydedilmiş rolleri Askida modelinden çek
-                // Eski quick.db: const savedRoles = await db.get(`üye.${member.id}.sroller`);
-                const askidaData = await client.Askida.findOne({ memberId: member.id, kaynak: 'JAIL' });
-                const savedRoles = askidaData ? askidaData.roles : null;
+                    if (savedRoles && savedRoles.length > 0) {
+                        const currentBot = guild.members.me || await guild.members.fetch(client.user.id).catch(() => null);
+                        const validRoles = savedRoles.filter(roleId => {
+                            const roleObj = guild.roles.cache.get(roleId);
+                            return roleObj && roleObj.id !== guild.id && roleObj.id !== jailRoleId && !roleObj.managed
+                                && (!currentBot || roleObj.position < currentBot.roles.highest.position);
+                        });
 
-                if (savedRoles && savedRoles.length > 0) {
-                    // Kayıtlı roller varsa geri ver ve kaydı sil
-                    await member.roles.set(savedRoles);
-                    // Eski quick.db: await db.delete(`üye.${member.id}.sroller`);
-                    await client.Askida.deleteOne({ memberId: member.id, kaynak: 'JAIL' });
-                } else {
-                    // Kayıt yoksa sadece jail rolünü kaldır
-                    await member.roles.remove(jailRoleId);
+                        await member.roles.set(validRoles, 'Tempjail süresi doldu');
+                        if (client.Askida) {
+                            await client.Askida.deleteOne({ memberId: member.id, kaynak: 'JAIL' });
+                        }
+                    } else {
+                        await member.roles.remove(jailRoleId, 'Tempjail süresi doldu');
+                    }
+
+                    const unjailEmbed = new EmbedBuilder()
+                        .setColor('#55FF55')
+                        .setTitle('Geçici Jail Sona Erdi')
+                        .setDescription(`${member} kullanıcısının jailliği sona erdi. Otomatik olarak rolleri geri verildi.`);
+
+                    if (jailLogChannel?.isTextBased?.()) {
+                        await jailLogChannel.send({ embeds: [unjailEmbed] }).catch(() => {});
+                    }
+                } catch (timeoutError) {
+                    console.error('Tempjail rollback hatası:', timeoutError);
                 }
-                
-                // ⭐️ MONGODB ROLLBACK İŞLEMLERİ BİTİŞ
-
-                const unjailEmbed = new EmbedBuilder()
-                    .setColor('#55FF55')
-                    .setTitle('Geçici Jail Sona Erdi')
-                    .setDescription(`${member} kullanıcısının jailliği sona erdi. Otomatik olarak rolleri geri verildi.`);
-                
-                if (jailLogChannel) {
-                    jailLogChannel.send({ embeds: [unjailEmbed] });
-                }
-            }, ms(duration));
-
+            }, durationMs);
         } catch (error) {
             console.error('Tempjail komutu hatası:', error);
-            const errorMessage = '`Kullanıcı jaile atılırken bir hata oluştu.`';
-            isSlash
-                ? await interactionOrMessage.reply({ content: errorMessage, ephemeral: true })
-                : await interactionOrMessage.reply(errorMessage).then(x => setTimeout(() => x.delete(), 3000));
+            return sendError('`Kullanıcı jaile atılırken bir hata oluştu.`');
         }
     }
 };
